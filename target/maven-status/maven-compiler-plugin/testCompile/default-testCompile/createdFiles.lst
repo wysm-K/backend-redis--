@@ -1,0 +1,14 @@
+com\eurasia\pro_skill\controller\InboundControllerIntegrationTest.class
+com\eurasia\pro_skill\application\OutboundFixedPathTest.class
+com\eurasia\pro_skill\controller\SkuControllerIntegrationTest.class
+com\eurasia\pro_skill\controller\OutboundControllerIntegrationTest.class
+com\eurasia\pro_skill\application\WarehouseLocationServiceTest.class
+com\eurasia\pro_skill\application\WarehouseServiceTest.class
+com\eurasia\pro_skill\support\TestAuthHelper.class
+com\eurasia\pro_skill\application\WarehouseZoneServiceTest.class
+com\eurasia\pro_skill\observability\TraceIdOnTest.class
+com\eurasia\pro_skill\application\OutboundRaceSupport.class
+com\eurasia\pro_skill\observability\TraceIdFilterTest.class
+com\eurasia\pro_skill\application\OutboundDefectPathTest.class
+com\eurasia\pro_skill\controller\WarehouseControllerIntegrationTest.class
+com\eurasia\pro_skill\ProSkillApplicationTests.class

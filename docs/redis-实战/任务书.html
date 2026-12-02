@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Redis 实战 · 预约占库存</title>
+<style>
+  :root {
+    --ink: #1c2430;
+    --muted: #5c6b7a;
+    --line: #d7e0ea;
+    --paper: #f4f7fb;
+    --card: #fff;
+    --blue: #1d6fbf;
+    --ok: #067647;
+    --ok-soft: #e7f6ee;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    color: var(--ink);
+    background: var(--paper);
+    font: 18px/1.65 "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+  }
+  header.top { background: #12324f; color: #fff; padding: 36px 8vw 28px; }
+  header.top p { margin: 8px 0 0; color: #c9d8e8; max-width: 46rem; }
+  h1 { font-size: 34px; line-height: 1.25; margin: 0; }
+  main { width: min(980px, 92vw); margin: 0 auto; padding: 28px 0 80px; }
+  section {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 22px 24px 26px;
+    margin: 18px 0;
+  }
+  h2 { font-size: 26px; margin: 0 0 12px; }
+  h3 { font-size: 20px; margin: 22px 0 8px; }
+  code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.92em; }
+  pre {
+    background: #0f1c2b;
+    color: #e8eef6;
+    border-radius: 12px;
+    padding: 14px 16px;
+    overflow: auto;
+    font: 15px/1.55 ui-monospace, Menlo, Consolas, monospace;
+  }
+  .see {
+    background: var(--ok-soft);
+    border-left: 4px solid var(--ok);
+    padding: 10px 14px;
+    border-radius: 8px;
+    margin: 10px 0;
+  }
+  table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 16px; }
+  th, td { border-bottom: 1px solid var(--line); text-align: left; padding: 8px 10px; vertical-align: top; }
+  th { color: var(--muted); font-weight: 650; }
+  figure.shot { margin: 16px 0 8px; }
+  figure.shot img { max-width: 100%; border-radius: 12px; border: 1px solid var(--line); background: #fff; display: block; }
+  figure.shot figcaption { font-size: 15px; color: var(--muted); margin-top: 6px; }
+  a { color: var(--blue); }
+  ol.steps > li { margin: 10px 0; }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>Redis 实战 · 预约占库存</h1>
+  <p>前后端都切到分支「redis-实战」。登录、货品、库位、入库、出库不用改。只做「预约」这一页。</p>
+</header>
+<main>
+
+<section>
+  <h2>1. 这是什么功能</h2>
+  <p>仓库里一种货放在一个库位上，数量记在 <code>inventory.quantity</code>。比如垫圈（SKU-003）在 A-01-01 上有 34 个。</p>
+  <p>预约是出库之前先把这一格的几个货占住。页面上选货品、库位、数量，点「预约」：<code>stock_hold</code> 多一行，记下这次占了几个；<code>inventory.quantity</code> 减去同样的个数。占走 1 个，格子上就剩 33 个，别人不能再把这 1 个也占走。</p>
+  <p>页面上还有两件事。点「查询还能预留多少」，只问这个格子现在还有几个，不占货。点「预约 ×2」，用同一个请求号把「预约」连发两次，用来看第二次会不会又占一行。</p>
+  <p>数量以 MySQL 的 <code>inventory</code> 为准。Redis 里只放三样临时的东西：查过的数量、正在占这一格的锁、已经处理过的请求号。</p>
+</section>
+
+<section>
+  <h2>2. 要补的三处</h2>
+  <p>都在后端 <code>HoldService</code>。扣库存的 SQL 已经写好：读 <code>inventory.quantity</code>，够就改成剩下的数，再插入 <code>stock_hold</code>。这几行不要改。<code>pause()</code> 留着，它让两个请求有机会同时读到旧数量。</p>
+  <table>
+    <tr><th>做什么</th><th>键</th><th>写在哪</th><th>对照</th></tr>
+    <tr>
+      <td>缓存。查询先读 Redis，没有再查库，然后把数量放进去。预约提交成功后把这个键删掉，删要在事务提交之后。</td>
+      <td><code>holdqty:货品主键:库位主键</code></td>
+      <td><code>quantity</code> 里两处，<code>deduct</code> 里一处</td>
+      <td><code>InventoryQueryService</code>、<code>InventoryCache</code></td>
+    </tr>
+    <tr>
+      <td>锁。扣库存之前先拿到锁，事务结束再放开。格子上只剩 1 个时，两个人各预留 1 个，只有一个成功，另一个是 <code>INSUFFICIENT_STOCK</code>。</td>
+      <td><code>lock:hold:货品主键:库位主键</code></td>
+      <td><code>create</code> 里两处</td>
+      <td><code>StockLock</code></td>
+    </tr>
+    <tr>
+      <td>防重复提交。请求头 <code>Idempotency-Key</code> 相同的两次预约只插入一行。第二次把第一次那张单原样返回。</td>
+      <td><code>idem:hold:请求号</code></td>
+      <td><code>create</code> 里一处</td>
+      <td><code>OutboundService.addLine</code></td>
+    </tr>
+  </table>
+  <p>自己先跑一遍测试。四道都通过再交。</p>
+  <pre>./mvnw -Dtest=HoldExerciseTest test</pre>
+  <p>本机 MySQL 照旧。Redis 先开在 <code>localhost:6379</code>，没有密码。后端 <code>./mvnw spring-boot:run</code>，前端 <code>npx pnpm@9 dev</code>。用 <code>admin</code> / <code>Admin@123</code> 登录，打开「预约」。</p>
+</section>
+
+<section>
+  <h2>3. 交什么</h2>
+  <p>只交两样：</p>
+  <ol>
+    <li>后端仓库地址、前端仓库地址。两个仓库的分支都是 <code>redis-实战</code>。</li>
+    <li>下面四张图。每张图的说明写了画面上要出现什么。货品主键和库位主键按你自己库里的来，垫圈在这台电脑上是 3 和 1，所以键是 <code>holdqty:3:1</code>。</li>
+  </ol>
+  <p>老师电脑的 Redis 在 Docker 里，命令是 <code>docker exec -it pro-skill-redis redis-cli</code>。学生用安装目录里的 <code>redis-cli</code>，进去之后的 <code>GET</code>、<code>DEL</code> 一样。</p>
+
+  <h3>图 1 · 查询之后，页面上的数量</h3>
+  <p>选好货品和库位，点「查询还能预留多少」。要能看见「查到的数量」和下面接口返回里的 <code>quantity</code> 是同一个数。</p>
+  <figure class="shot">
+    <img src="figures/01-query-page.png" alt="查询 A-01-01 上的垫圈，返回 34">
+    <figcaption>示例：SKU-003、A-01-01，查到 34。这时还没有新的预约行。</figcaption>
+  </figure>
+
+  <h3>图 2 · 同一个数在 Redis 里</h3>
+  <p>紧接着在 redis-cli 里 <code>GET holdqty:货品主键:库位主键</code>。返回的数要和图 1 的 <code>quantity</code> 一样。预约成功之后再 <code>GET</code> 同这个键，没有值（redis-cli 里是空行）。</p>
+  <figure class="shot">
+    <img src="figures/04-redis-cli.png" alt="redis-cli 里三个键">
+    <figcaption>上面三行是缓存：<code>GET holdqty:3:1</code> 得到 34；<code>DEL</code> 删掉 1 个键；再 <code>GET</code> 是空行。中间是防重的键，最下面是锁的键。一张图里把三样都拍到也可以，分开拍也行。</figcaption>
+  </figure>
+
+  <h3>图 3 · 预约一次，数量少了</h3>
+  <p>点一次「预约」。列表多一行，单号是 <code>HOLD-</code> 加主键。再点一次查询，<code>quantity</code> 比图 1 少了这次预留的个数。</p>
+  <figure class="shot">
+    <img src="figures/02-after-hold-page.png" alt="预约 1 个之后再查询是 33">
+    <figcaption>示例：先查到 34，预约 1 个，列表出现 HOLD-2，再查是 33。</figcaption>
+  </figure>
+
+  <h3>图 4 · 同一个请求号只多一行</h3>
+  <p>点「预约 ×2」。接口返回里两条都是 200，<code>holdNo</code> 相同，请求号（<code>Idempotency-Key</code> 后面那一截）也相同。列表只比点之前多一行。redis-cli 里 <code>GET idem:hold:请求号</code>，值就是这个 <code>holdNo</code>。</p>
+  <figure class="shot">
+    <img src="figures/03-twice-page.png" alt="预约两次返回的都是 HOLD-3">
+    <figcaption>示例：两条返回都是 HOLD-3，请求号都是 679486ea…。列表里 HOLD-3 只有一行（HOLD-2 是上一次单独预约的）。redis-cli 里这个请求号的值是 HOLD-3。</figcaption>
+  </figure>
+
+  <h3>锁的那一行</h3>
+  <p>图 2 最下面那条是锁。<code>GET lock:hold:货品主键:库位主键</code> 要在预约请求还没返回的时候拍，值是 <code>hold:</code> 开头的一串。请求一结束这个键就没了。格子上只剩 1 个时做更容易碰到它：一个人的请求还停着，另一个人在等这把锁。</p>
+  <div class="see">交仓库地址和图。测试用来自己检查，不用把测试结果交上来。</div>
+</section>
+
+</main>
+</body>
+</html>

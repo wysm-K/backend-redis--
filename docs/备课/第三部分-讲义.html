@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第三部分讲义 · Redis</title>
+<style>
+  :root {
+    --ink: #1c2430;
+    --muted: #5c6b7a;
+    --line: #d7e0ea;
+    --paper: #f4f7fb;
+    --card: #fff;
+    --blue: #1d6fbf;
+    --ok: #067647;
+    --ok-soft: #e7f6ee;
+    --bad: #b42318;
+    --bad-soft: #fdeceb;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    color: var(--ink);
+    background: var(--paper);
+    font: 18px/1.65 "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+  }
+  header.top { background: #12324f; color: #fff; padding: 36px 8vw 28px; }
+  header.top p { margin: 8px 0 0; color: #c9d8e8; max-width: 52rem; }
+  h1 { font-size: 34px; line-height: 1.25; margin: 0; }
+  main { width: min(980px, 92vw); margin: 0 auto; padding: 28px 0 80px; }
+  section {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 22px 24px 26px;
+    margin: 18px 0;
+  }
+  h2 { font-size: 26px; margin: 0 0 12px; }
+  h3 { font-size: 20px; margin: 24px 0 8px; }
+  code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.92em; }
+  pre {
+    background: #0f1c2b;
+    color: #e8eef6;
+    border-radius: 12px;
+    padding: 14px 16px;
+    overflow: auto;
+    font: 15px/1.55 ui-monospace, Menlo, Consolas, monospace;
+  }
+  .see {
+    background: var(--ok-soft);
+    border-left: 4px solid var(--ok);
+    padding: 10px 14px;
+    border-radius: 8px;
+    margin: 10px 0;
+  }
+  .see b { color: var(--ok); }
+  .badbox {
+    background: var(--bad-soft);
+    border-left: 4px solid var(--bad);
+    padding: 10px 14px;
+    border-radius: 8px;
+    margin: 10px 0;
+  }
+  .badbox b { color: var(--bad); }
+  table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 16px; }
+  th, td { border-bottom: 1px solid var(--line); text-align: left; padding: 8px 10px; vertical-align: top; }
+  th { color: var(--muted); font-weight: 650; }
+  figure.shot { margin: 16px 0 8px; }
+  figure.shot img { max-width: 100%; border-radius: 12px; border: 1px solid var(--line); background: #fff; display: block; }
+  figure.shot figcaption { font-size: 15px; color: var(--muted); margin-top: 6px; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .pair figure.shot { margin: 8px 0; }
+  .tag { display: inline-block; font-size: 14px; font-weight: 650; padding: 1px 8px; border-radius: 6px; color: #fff; }
+  .tag.bad { background: var(--bad); }
+  .tag.ok { background: var(--ok); }
+  .flow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
+  .box {
+    border: 2px solid var(--blue);
+    border-radius: 12px;
+    padding: 8px 12px;
+    background: #fff;
+    font-weight: 650;
+    text-align: center;
+  }
+  .arrow { color: var(--muted); }
+  a { color: var(--blue); }
+  ol.steps { padding-left: 1.2em; }
+  ol.steps > li { margin: 10px 0; }
+  nav.toc ol { columns: 2; margin: 0; }
+  @media (max-width: 760px) { .pair { grid-template-columns: 1fr; } nav.toc ol { columns: 1; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>第三部分 · Redis：缓存、锁、防重复提交、消息</h1>
+  <p>第 12 周、第 13 周，12 课时，分支「第三部分」。四次课，每次一个案例：先看正常的做法，再把开关拨到另一侧看会出什么错，最后看正确写法是哪几行。老师演示，你把代码下载下来，对照页面、代码、Redis 和数据库看。</p>
+</header>
+<main>
+
+<nav class="toc">
+<section>
+  <h2>这一份讲义的顺序</h2>
+  <p><b>第一次课（第 12 周周一）</b></p>
+  <ol start="1">
+    <li><a href="#redis">Redis 是什么，为什么用，怎么用</a></li>
+    <li><a href="#cache">缓存：查库存先查 Redis</a></li>
+  </ol>
+  <p><b>第二次课（第 12 周周三）</b></p>
+  <ol start="3">
+    <li><a href="#lock">锁：两张单同时出同一个格子</a></li>
+    <li><a href="#idem">防重复提交：同一个请求发了两遍</a></li>
+  </ol>
+  <p><b>第三次课（第 13 周周一）</b></p>
+  <ol start="5">
+    <li><a href="#mq">异步消息：入库完成发一条消息</a></li>
+  </ol>
+  <p><b>第四次课（第 13 周周三）</b></p>
+  <ol start="6">
+    <li><a href="#mq-safe">入库回滚了，通知照样发出</a></li>
+    <li><a href="#mq-once">重投了，通知写了两次</a></li>
+    <li><a href="#self">剩下的自己看</a></li>
+    <li><a href="#hw">作业里用 Redis 时</a></li>
+  </ol>
+</section>
+</nav>
+
+<section id="redis">
+  <h2>1. 课前：Redis 是什么，这里为什么用，怎么用</h2>
+  <h3>Redis 是什么</h3>
+  <p>Redis 是一个把数据放在<b>内存</b>里的数据库。它不像 MySQL 那样有表和列，存的是「键 → 值」：给一个名字（键），存一个值。因为在内存里，读写比 MySQL 快得多，一台普通电脑每秒能处理几万次读写。</p>
+  <table>
+    <tr><th></th><th>MySQL</th><th>Redis</th></tr>
+    <tr><td>数据放在哪</td><td>磁盘</td><td>内存（也可以定期存到磁盘）</td></tr>
+    <tr><td>怎么存</td><td>表、行、列，用 SQL 查</td><td>键 → 值，用命令读写，例如 <code>SET</code>、<code>GET</code></td></tr>
+    <tr><td>适合放什么</td><td>要长期保存、要按条件查询的业务数据</td><td>读得很频繁的数、临时的标记、排队的消息</td></tr>
+  </table>
+  <p>Redis 不替代 MySQL。库存、单据仍然以 MySQL 为准，Redis 只做辅助。</p>
+
+  <h3>这个项目里为什么要用</h3>
+  <p>这一部分用 Redis 解决四件 MySQL 自己做起来不方便的事，每次课讲一件：</p>
+  <table>
+    <tr><th>用途</th><th>要解决的问题</th><th>用到的 Redis 命令</th><th>哪次课</th></tr>
+    <tr><td>缓存</td><td>库存页查得很频繁，每次都查 MySQL 太慢。把查过的数先放在 Redis 里</td><td><code>GET</code> / <code>SET</code> / <code>DEL</code></td><td style="white-space:nowrap">第 12 周周一</td></tr>
+    <tr><td>锁</td><td>第二张单要等第一张改完库再读。这个等必须发生在开事务之前，MySQL 的行锁要开了事务才拿得到。第 3 节按一张单讲完</td><td><code>SET 键 值 NX PX 毫秒</code></td><td style="white-space:nowrap">第 12 周周三</td></tr>
+    <tr><td>防重复提交</td><td>网络慢时同一个请求被发了两遍，记下「这个请求处理过了」</td><td><code>SET 键 值 NX PX 毫秒</code></td><td style="white-space:nowrap">第 12 周周三</td></tr>
+    <tr><td>消息</td><td>入库完成后要通知别人（这里是写一条入库通知），不想让入库请求等它做完</td><td><code>XADD</code> / <code>XREADGROUP</code> / <code>XACK</code>（Stream）</td><td style="white-space:nowrap">第 13 周</td></tr>
+  </table>
+
+  <h3>把 Redis 跑起来</h3>
+  <p><b>老师电脑：</b>Redis 在 Docker 里，<code>docker compose -f docker-compose.dev.yml up -d redis</code>，端口 6379。命令行进去是 <code>docker exec -it pro-skill-redis redis-cli</code>。</p>
+  <p><b>学生电脑：</b>用老师发的压缩包。下载后解压，进入有 <code>redis-server.exe</code> 和 <code>redis.windows.conf</code> 的目录，打开 PowerShell，执行：</p>
+  <pre>.\redis-server.exe .\redis.windows.conf</pre>
+  <p>窗口里出现 <code>Ready to accept connections</code> 就表示已经在听 <code>127.0.0.1:6379</code>，没有密码。这个窗口不要关，关掉 Redis 就停了。</p>
+  <p><b>后端怎么连：</b><code>application.yaml</code> 里 <code>app.lesson.redis-host: localhost</code>、<code>redis-port: 6379</code>，不用改。先看到上面那行，再启动后端。</p>
+
+  <h3>在 Redis Desktop Manager 里敲命令</h3>
+  <p>解压目录里打开 <code>RedisDesktopManager\rdm.exe</code>。服务那个窗口要先开着。</p>
+  <ol>
+    <li>点 <b>Connect to Redis Server</b>。</li>
+    <li>Name 填 <code>local</code>，Host 填 <code>127.0.0.1</code>，Port 填 <code>6379</code>，Auth 留空。点 <b>Test Connection</b>，成功后再点 <b>OK</b>。</li>
+    <li>双击左侧这条连接。</li>
+    <li>点工具栏的 <b>Console</b>。下面每条命令单独回车。井号和后面的字是说明，不要输入。</li>
+  </ol>
+  <pre>SET inv:3:1 10        # 存：键 inv:3:1，值 10
+GET inv:3:1           # 取：回 "10"
+DEL inv:3:1           # 删
+EXISTS inv:3:1        # 有没有：1 是有，0 是没有
+SET lock:x me NX PX 30000   # 只在键不存在时才存，30 秒后自动删；存进去回 OK，已经有了回 (nil)
+TTL lock:x            # 还剩几秒过期，-1 是永不过期
+KEYS *                # 看所有键（只在课上用，正式环境不要用）</pre>
+  <p>后端代码里不直接写这些命令，都通过 <code>LessonRedis</code> 这个接口调用：<code>get</code>、<code>set</code>、<code>delete</code>、<code>setIfAbsent</code>（就是 <code>SET ... NX PX</code>）、<code>addStream</code>（<code>XADD</code>）等。真正连 Redis 的实现是 <code>RedisLessonRedis</code>，测试时换成内存里的 <code>MemoryLessonRedis</code>。</p>
+
+  <h3>这一部分的开关</h3>
+  <p>每个案例留一个开关，默认都是正确的写法。老师上课把一个开关拨到另一侧，演示不这么写会出什么错。改法：<code>--server.port=8080</code> 之外，在 IDEA 运行配置的 Program arguments 里加，然后重启后端。</p>
+  <table>
+    <tr><th>开关</th><th>默认（正确）</th><th>拨到另一侧（演示问题）</th><th>案例</th></tr>
+    <tr><td><code>cache-evict</code></td><td><code>on</code>：库存一改就删缓存</td><td><code>off</code>：不删，查到旧数</td><td>第 2 节</td></tr>
+    <tr><td><code>stock-lock</code></td><td><code>sku-location</code>：先拿锁再读</td><td><code>after-check</code>：读完才拿锁</td><td>第 3 节</td></tr>
+    <tr><td><code>submit-once</code></td><td><code>on</code>：同一个请求号只处理一次</td><td><code>off</code>：重发就再加一行</td><td>第 4 节</td></tr>
+    <tr><td><code>publish-after-commit</code></td><td><code>on</code>：入库提交后才发消息</td><td><code>off</code>：事务没结束就发</td><td>第 6 节</td></tr>
+    <tr><td><code>consume-once</code></td><td><code>on</code>：同一条消息只写一次通知</td><td><code>off</code>：重投就再写一次</td><td>第 7 节</td></tr>
+  </table>
+  <p>另外三个是演示用的「触发器」，平时不用：<code>outbound-read-pause-ms=3000</code> 让出库读完数量停 3 秒，<code>inbound-fail-before-status=true</code> 让入库在改状态前失败，<code>consume-fail-before-ack=true</code> 让消费者写完通知、确认之前失败一次。</p>
+  <p>前端切到「第三部分」，左边多了「库存」页；出库页多了一个「加一行 ×2」按钮。</p>
+</section>
+
+<section id="cache">
+  <h2>2. 缓存：查库存先查 Redis</h2>
+  <p><b>案例：</b>A-01-01 上有垫圈。库存页上查一次，出库几个，再查一次。</p>
+  <p>库存页左边「查一个格子」调 <code>GET /inventories?skuId=3&amp;locationId=1</code>，右边库存表调 <code>GET /inventories/list</code> 直接查数据库。两边放在一起，缓存对不对一眼就能看出来。</p>
+  <figure class="shot">
+    <img src="figures/w4-01-cache-front.png" alt="前端：库存接口">
+    <figcaption>前端 <code>inventory.api.ts</code>。<code>quantity</code> 查一个格子（走缓存），<code>list</code> 查整张表（直接查库）。</figcaption>
+  </figure>
+
+  <figure class="shot">
+    <img src="figures/w4-02-cache-query.png" alt="查询先查缓存">
+    <figcaption>后端。<code>InventoryQueryService</code> 第 20 行先 <code>GET inv:3:1</code>；第 21–22 行有就直接返回，不查库；没有才在第 24 行查 <code>inventory</code>，第 26 行 <code>SET</code> 进 Redis，下次直接命中。键的名字是 <code>inv:货品主键:库位主键</code>。</figcaption>
+  </figure>
+
+  <figure class="shot">
+    <img src="figures/w4-03-redis-cache.png" alt="redis-cli 里看缓存">
+    <figcaption>redis-cli 里看：<code>GET inv:3:1</code> 是 3，<code>TTL</code> 是 -1（不会自己过期）。</figcaption>
+  </figure>
+
+  <h3>不删缓存会怎样</h3>
+  <p>出库改了 <code>inventory</code>，Redis 里的数却没人动。下次查询命中缓存，拿到的还是出库前的数。演示：启动参数加 <code>--app.lesson.cache-evict=off</code>。</p>
+  <figure class="shot">
+    <img src="figures/w4-04-page-cache-off.png" alt="不删缓存">
+    <figcaption><code>cache-evict=off</code>：先查到 10，出库 4 个以后再查，还是 10；右边数据库里已经是 6。</figcaption>
+  </figure>
+
+  <h3>正确写法：提交之后删掉</h3>
+  <figure class="shot">
+    <img src="figures/w4-05-cache-evict.png" alt="出库后删缓存">
+    <figcaption>出库每减一行，第 162–163 行登记「提交后删 <code>inv:货品:库位</code>」。删的代码在上面 <code>InventoryCache</code> 第 29–37 行：<code>afterCommit</code> 里才 <code>DEL</code>，回滚时不删。</figcaption>
+  </figure>
+
+  <figure class="shot">
+    <img src="figures/w4-06-page-cache-on.png" alt="删缓存以后">
+    <figcaption>默认的 <code>cache-evict=on</code>：查到 5，出库 2 个以后再查是 3，和数据库一样。</figcaption>
+  </figure>
+
+  <ul>
+    <li><b>为什么删，不直接改成新数？</b>两个请求同时改时，后写进 Redis 的不一定是最新的数。删掉以后，下一次查询从库里读，一定是对的。</li>
+    <li><b>为什么提交之后才删？</b>提交前就删，别的请求可能在这之间把还没提交的旧数又读进缓存。</li>
+  </ul>
+</section>
+
+<section id="lock">
+  <h2>3. 锁：两张单同时出同一个格子</h2>
+  <p><b>案例：</b>A-01-01 上有 6 个垫圈，<code>version</code> 是 1。OUT-2、OUT-3 各出 1 个，出库页勾选两张单「同时完成」。6 个够两张都出，两张都应该成功，最后剩 4 个。</p>
+
+  <h3>为什么第二部分的乐观锁这里会失败</h3>
+  <p>第二部分的 <code>version</code> 检查还在，代码在 <code>deduct</code> 第 147–152 行。它解决的是「只剩 1 个，两张单各出 1 个」：后写的那张条件对不上，返回 <code>STOCK_CONFLICT</code>，库存不会被扣成负数。</p>
+  <p>这次格子里有 6 个。两张单同时读到数量 6、<code>version</code> 1，各自准备写成 5。OUT-2 先写成功，库里变成 5，<code>version</code> 变成 2。OUT-3 手里还记着刚才的 <code>version</code> 1，更新条件对不上，影响 0 行，也返回 <code>STOCK_CONFLICT</code>。库里其实还有 5 个，这 1 个出得了，单却失败了。失败之后代码不会再读一次。</p>
+
+  <h3>为什么要用 Redis 锁</h3>
+  <p>要让 OUT-3 也成功，它必须先等 OUT-2 把库改完并保存，再自己去读。这时读到的是 5 和 <code>version</code> 2，按 2 去改，就能写成 4。</p>
+  <p>MySQL 每台后端也连得上，库存数本来就在 <code>inventory</code> 表里。MySQL 也能让别人排队，靠的是这一行上的锁：OUT-2 去改 A-01-01 那一行时，数据库把锁记在 OUT-2 当前这个还没提交的事务上。OUT-3 要改同一行，就得等 OUT-2 提交或撤回。事务一结束，锁也跟着没了。</p>
+  <p>所以这把锁必须先有一个开着的事务才挂得上去。后端如果没开事务，MySQL 默认一条 SQL 自己就是一个事务，这句话执行完立刻提交。锁刚加上，这句话结束就放了，OUT-3 不用等。要让锁一直拿在手里，OUT-2 得先开事务，并且先别提交。</p>
+  <p>可是事务一开，<code>complete</code> 第 134 行第一次读到的 6 和 <code>version</code> 1 就定了。先开事务再去等，等到了手里仍是这组旧数，又会 <code>STOCK_CONFLICT</code>。排队要发生在开事务之前，MySQL 的行锁却要开了事务才存在，两边对不上。</p>
+  <p>Redis 的键不用开 MySQL 事务。OUT-2 先写上 <code>lock:inv:3:1</code>，表示货品 3 在库位 1 正在出库。OUT-3 看见键已经有了，就在事务外面等。OUT-2 提交并把键删掉之后，OUT-3 才走到第 115 行开事务、第 134 行去读，读到的是 5 和 <code>version</code> 2。改数量、改状态仍写 MySQL，<code>version</code> 检查也留着。</p>
+
+  <h3>锁在代码里怎么拿、怎么放</h3>
+  <p><code>StockLock.acquire</code> 先造一个标记，例如 <code>OUT-2:</code> 再接一串随机字符，表示是这张单拿的。然后执行：</p>
+  <pre>SET lock:inv:3:1 OUT-2:... NX PX 30000</pre>
+  <p><code>NX</code>：这个键还没有，才写得进去。写进去了，日志打「OUT-2 拿到锁」，方法把标记返回。键已经有了，这次失败，当前这张单睡 50 毫秒再试，最多等 10 秒。10 秒还没有，返回 <code>STOCK_LOCKED</code>。<code>PX 30000</code>：30 秒后 Redis 自己删掉这个键，避免后端挂了锁一直留着。</p>
+  <p><code>StockLock.release</code> 带着拿锁时的那个标记去删。Redis 里的值还是这个标记才删，日志打「OUT-2 放开锁」。值已经变成别人的，就不删。</p>
+
+  <h3>加了开关：读完数量才拿锁</h3>
+  <p>启动参数加 <code>--app.lesson.stock-lock=after-check --app.lesson.outbound-read-pause-ms=3000</code>，重启后再勾选两张单「同时完成」。<code>after-check</code> 让 <code>complete</code> 走第 99–101 行：一进来就开事务，进入 <code>deduct</code>，前面不拿锁。停顿 3000 毫秒是为了让两张单都来得及读到同一个旧数。</p>
+  <ol>
+    <li>两张单都走到 <code>deduct</code> 第 134 行，各自读到数量 6、<code>version</code> 1。日志里两句「读到数量 6」。</li>
+    <li>第 136 行停 3 秒。这 3 秒里 Redis 还没有 <code>lock:inv:3:1</code>，拿锁的代码在第 143 行，还没执行。两张单的内存里已经各有一份 <code>version = 1</code>。</li>
+    <li>3 秒后都算出要写成 5，库存够。这时才一起 <code>acquire</code>。OUT-2 的 <code>SET NX</code> 成功。OUT-3 失败，每 50 毫秒再试。</li>
+    <li>OUT-2 拿着锁，用内存里的 <code>version = 1</code> 把数量改成 5、<code>version</code> 改成 2。第 158 行马上放锁。事务这时还没提交。</li>
+    <li>OUT-3 这才拿到锁。它不再读库，仍用 3 秒前的 <code>version = 1</code> 去改。库里的 <code>version</code> 已经是 2，影响 0 行，第 151 行抛 <code>STOCK_CONFLICT</code>。OUT-3 这一捆撤回。</li>
+    <li>OUT-2 把状态改成已完成并提交。页面一张 200，一张 400。库里剩 5 个。</li>
+  </ol>
+  <p>锁确实让 OUT-3 等到了 OUT-2 写完，但两张单的 <code>version</code> 都是停顿之前读的，等到锁也不会改掉手里的 1。</p>
+  <figure class="shot">
+    <img src="figures/w4-07-page-lock-off.png" alt="读完才拿锁">
+    <figcaption><code>after-check</code>：一张 200，另一张 400 <code>STOCK_CONFLICT</code>，可库存够。</figcaption>
+  </figure>
+
+  <h3>不加这个开关：先拿锁，再开事务读</h3>
+  <p>去掉 <code>stock-lock=after-check</code>，回到默认的 <code>sku-location</code>。停顿可以留着，用来看见第二张在等。不要加 <code>after-check</code> 时，<code>complete</code> 不进第 99–101 行，从第 102 行往下走。</p>
+  <figure class="shot">
+    <img src="figures/w4-08-lock.png" alt="先拿锁再开事务">
+    <figcaption><code>OutboundService.complete</code>：第 106–109 行把这张单要动的格子排好序，键是 <code>lock:inv:货品:库位</code>；第 113 行逐个拿锁，别人拿着就等（最多 10 秒）；第 115 行拿到锁才开事务读数量、写回；第 117 行事务提交后才放锁。<code>StockLock</code> 第 31 行就是上面的 <code>SET NX PX 30000</code>，第 42 行放锁时值还是自己的标记才删。</figcaption>
+  </figure>
+  <ol>
+    <li>两张单都还没开事务。第 102 行只查出库单，第 107–108 行得到锁的名字 <code>lock:inv:3:1</code>。</li>
+    <li>第 113 行一起拿锁。OUT-2 写上 <code>lock:inv:3:1</code>，日志「OUT-2 拿到锁」。OUT-3 停在 <code>acquire</code> 里等，这时还没有读库存。</li>
+    <li>OUT-2 第 115 行才开事务，进入 <code>deduct</code>。第 134 行读到数量 6、<code>version</code> 1。留着停顿的话，第 136 行停 3 秒。这 3 秒里 Redis 有 <code>lock:inv:3:1</code>，值是 <code>OUT-2:...</code>，OUT-3 仍在等。</li>
+    <li>OUT-2 用刚读到的 <code>version = 1</code> 写成数量 5、<code>version</code> 2，状态改成已完成。<code>deduct</code> 里第 142–144 行跳过，因为锁在外面已经拿到了。第 158 行也不放锁。</li>
+    <li><code>deduct</code> 返回，事务提交，库里已经是 5。第 117 行才放锁，日志「OUT-2 放开锁」。</li>
+    <li>OUT-3 拿到锁，这时才开自己的事务。第 134 行读到 5 和 <code>version</code> 2，用 2 写成 4，<code>version</code> 变成 3，提交后再放锁。</li>
+  </ol>
+  <p>两张都是 200。库里剩 4 个，<code>version</code> 是 3。留着 3 秒停顿时，OUT-3 比 OUT-2 晚大约 3 秒，因为它一直等到 OUT-2 放锁才去读。</p>
+  <figure class="shot">
+    <img src="figures/w4-09-page-lock-on.png" alt="先拿锁">
+    <figcaption>默认的 <code>sku-location</code>：两张都是 200。第二张晚 3 秒回来：它在等第一张放锁，拿到锁时读到的已经是第一张提交后的数。</figcaption>
+  </figure>
+</section>
+
+<section id="idem">
+  <h2>4. 防重复提交：同一个请求发了两遍</h2>
+  <p><b>案例：</b>网络慢，用户点了「加一行」没反应，又点了一次；或者浏览器自己重发。两个请求内容一模一样，应该只加一行。</p>
+  <p>做法是前端每次操作生成一个请求号，放在请求头 <code>Idempotency-Key</code> 里，重发时带同一个号。后端记下处理过的号。出库页的「加一行 ×2」就是用同一个号连发两次：</p>
+  <figure class="shot">
+    <img src="figures/w4-10-idem-front.png" alt="前端：同一个请求号发两次">
+    <figcaption>前端 <code>addLineTwice</code> 生成一个号，连发两次 <code>addLine</code>；<code>outbound.api.ts</code> 把它放进请求头 <code>Idempotency-Key</code>。</figcaption>
+  </figure>
+
+  <figure class="shot">
+    <img src="figures/w4-11-idem.png" alt="后端：SET NX 记下请求号">
+    <figcaption><code>OutboundService.addLine</code>：第 69 行键是 <code>idem:outbound-line:请求号</code>；第 71 行 <code>SET 键 单号 NX PX 一天</code>，第一次写得进去，第二次写不进去，第 73 行把单原样返回，不再插入；第 75 行插入失败回滚时删掉这个键，让重发还能再试。</figcaption>
+  </figure>
+
+  <figure class="shot">
+    <img src="figures/w4-12-page-idem-off.png" alt="不防重">
+    <figcaption><code>--app.lesson.submit-once=off</code>：两次都 200，OUT-4 上多了两行一样的。</figcaption>
+  </figure>
+
+  <figure class="shot">
+    <img src="figures/w4-13-page-idem-on.png" alt="防重">
+    <figcaption>默认的 <code>submit-once=on</code>：两次都 200，OUT-8 上只有一行。第二次返回的就是第一次加完的那张单。</figcaption>
+  </figure>
+
+  <figure class="shot">
+    <img src="figures/w4-14-redis-idem.png" alt="redis-cli 里看请求号">
+    <figcaption>redis-cli 里看：这个请求号对应的值是 OUT-8，一天（86400 秒）后自动过期。</figcaption>
+  </figure>
+
+</section>
+
+<section id="mq">
+  <h2>5. 异步消息：入库完成发一条消息</h2>
+  <p><b>案例：</b>入库完成后要写一条「入库通知」（实际系统里可能是通知采购、财务）。这件事不该让入库请求等着做完，入库只管发一条消息就返回，另一段代码（消费者）在后台慢慢处理。</p>
+  <p>Redis 的 Stream 就是一个排队的消息列表：</p>
+  <ul>
+    <li><code>XADD 列表名 * 字段 值 ...</code>：往队尾放一条消息，Redis 给它一个编号，例如 <code>1793285916224-0</code>。</li>
+    <li><code>XREADGROUP</code>：消费者按「组」读消息。读走的消息进「待确认列表」。</li>
+    <li><code>XACK</code>：处理完了确认，从待确认列表里拿掉。没确认的，下次还会再读到。</li>
+  </ul>
+  <figure class="shot">
+    <img src="figures/w4-15-publish.png" alt="入库完成发消息">
+    <figcaption><code>InboundService.publishCompleted</code>：第 126–130 行把单号、货品、库位、数量放进消息；默认走第 131–139 行：提交成功后（<code>afterCommit</code>）才 <code>XADD</code> 到 <code>wms:inbound:completed</code>。</figcaption>
+  </figure>
+
+  <figure class="shot">
+    <img src="figures/w4-16-consume.png" alt="消费者写通知">
+    <figcaption><code>InboundNoticeConsumer.handle</code>：每秒读一次 Stream，第 54–62 行把消息里的字段写成 <code>inbound_notice</code> 的一行，第 72 行 <code>XACK</code>。第 49 行和第 68 行是第 7 节要讲的两处。</figcaption>
+  </figure>
+
+  <figure class="shot">
+    <img src="figures/w4-17-redis-stream.png" alt="redis-cli 里看 Stream">
+    <figcaption>redis-cli 里看：IN-1 完成后，Stream 里有一条消息，字段就是代码里放进去的四个。</figcaption>
+  </figure>
+
+  <figure class="shot">
+    <img src="figures/w4-18-db-notice.png" alt="通知表">
+    <figcaption>数据库里 <code>inbound_notice</code> 多了一行 IN-1，是消费者在后台写的。</figcaption>
+  </figure>
+
+</section>
+
+<section id="mq-safe">
+  <h2>6. 消息不能乱发：入库回滚了，通知照样发出</h2>
+  <p><b>案例：</b>入库在改状态之前失败了，整个事务回滚：库存没加，单还是草稿。这时不应该有入库通知。</p>
+  <p>演示：启动参数加 <code>--app.lesson.publish-after-commit=off --app.lesson.inbound-fail-before-status=true</code>。<code>off</code> 时在事务中间就 <code>XADD</code> 了（上一节图里第 141–142 行），事务回滚撤不回 Redis 里的消息。</p>
+  <figure class="shot">
+    <img src="figures/w4-19-db-publish-off.png" alt="先发消息">
+    <figcaption><code>publish-after-commit=off</code>：IN-2 失败还是草稿，通知表里却多了一行 IN-2。</figcaption>
+  </figure>
+
+  <figure class="shot">
+    <img src="figures/w4-20-db-publish-on.png" alt="提交后才发">
+    <figcaption>默认的 <code>on</code>（只加 <code>inbound-fail-before-status=true</code>）：IN-3 同样失败，通知表里没有 IN-3。回滚时 <code>afterCommit</code> 不执行，消息根本没发出去。</figcaption>
+  </figure>
+
+</section>
+
+<section id="mq-once">
+  <h2>7. 消息不能重复处理：重投了，通知写了两次</h2>
+  <p><b>案例：</b>消费者写完通知，还没来得及 <code>XACK</code> 就出错了（比如后端重启）。这条消息还在待确认列表里，下次会再投一次。要保证同一条消息只写一行通知。</p>
+  <p>演示：启动参数加 <code>--app.lesson.consume-once=off --app.lesson.consume-fail-before-ack=true</code>，然后完成一张入库单。</p>
+  <figure class="shot">
+    <img src="figures/w4-21-db-consume-off.png" alt="重投写了两次">
+    <figcaption><code>consume-once=off</code>：IN-4 的通知写了两行。</figcaption>
+  </figure>
+
+  <p>正确写法在第 5 节消费者那张图的第 49 行：处理前先 <code>SET inbound:consumed:消息编号 1 NX</code>。第一次写得进去，正常处理；重投时写不进去，说明处理过了，只 <code>XACK</code> 不再写（第 50–52 行）。写通知失败时第 64 行把这个标记删掉，重投还能再写。</p>
+  <figure class="shot">
+    <img src="figures/w4-22-db-consume-on.png" alt="只写一次">
+    <figcaption>默认的 <code>consume-once=on</code>（只加 <code>consume-fail-before-ack=true</code>）：IN-5 同样重投了一次，通知只有一行。</figcaption>
+  </figure>
+
+</section>
+
+<section id="self">
+  <h2>8. 剩下的自己看</h2>
+  <table>
+    <tr><th>内容</th><th>代码在哪</th></tr>
+    <tr><td>Redis 命令怎么封装</td><td><code>LessonRedis</code>（接口）、<code>RedisLessonRedis</code>（连真的 Redis）、<code>MemoryLessonRedis</code>（测试用）</td></tr>
+    <tr><td>消费者多久读一次</td><td><code>InboundNoticePoller</code>，间隔是 <code>app.lesson.notice-poll-ms</code></td></tr>
+    <tr><td>入库加库存时也删缓存</td><td><code>InboundService.addInventory</code></td></tr>
+    <tr><td>两条路径的测试</td><td><code>RedisDefectPathTest</code>、<code>RedisFixedPathTest</code>，开关写在测试类上</td></tr>
+  </table>
+</section>
+
+<section id="hw">
+  <h2>9. 作业里用 Redis 时</h2>
+  <ul>
+    <li>缓存：数据一改就删缓存，在事务提交之后删。</li>
+    <li>锁：<code>SET NX PX</code> 要带过期时间；放锁时确认是自己的；锁在事务外面拿。</li>
+    <li>防重：前端带请求号，后端 <code>SET NX</code> 记下；处理失败要删掉标记。</li>
+    <li>消息：提交之后再发；消费者按消息编号去重，处理完才确认。</li>
+  </ul>
+</section>
+</main>
+</body>
+</html>
