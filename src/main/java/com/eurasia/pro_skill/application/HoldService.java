@@ -14,12 +14,14 @@ import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.ArrayList;
 import java.util.List;
 
-// 预约占库存。扣库存的 SQL 已经写好。缓存、锁、防重复提交三处留空，见 docs/redis-实战/任务书.html。
+// 预约占库存。扣库存的 SQL 已经写好。缓存、锁、防重复提交三处已补，见 docs/redis-实战/任务书.html。
 @Service
 @RequiredArgsConstructor
 public class HoldService {
@@ -29,40 +31,68 @@ public class HoldService {
     // 读完数量后停一下，两个人才能同时读到旧数。锁补上以后这行留着，用来看第二个人在等。
     static final long PAUSE_MS = 800;
 
+    private static final long IDEM_TTL_MS = 24L * 60 * 60 * 1000; // 一天内重发同一个键都算重复
+
     private final HoldMapper holdMapper;
     private final InventoryMapper inventoryMapper;
     private final SkuMapper skuMapper;
     private final WarehouseLocationMapper locationMapper;
     private final LessonRedis redis; // 三处 TODO 都用这个对象：get、set、delete、setIfAbsent
+    private final StockLock stockLock; // 一个格子一把锁，值是 hold:随机串
     private final TransactionTemplate transactionTemplate; // 锁要在事务外面拿，所以扣库存单独开事务
 
     // GET /holds/quantity?skuCode=&locationCode=
     public int quantity(String skuCode, String locationCode) {
         SkuEntity sku = requireSku(skuCode); // 编码换成 sku 表的那一行
         WarehouseLocationEntity location = requireLocation(locationCode); // 库位编码换成库位那一行
-        // TODO 缓存：先 GET holdqty:货品主键:库位主键。有值就 Integer.valueOf 后 return，不要往下查库。
-        // 对照 InventoryQueryService.quantity 第 20-22 行，InventoryCache.get。键名换成 holdqty:。
+        // 缓存：先 GET holdqty:货品主键:库位主键。有值就直接用，不再查库。
+        String cacheKey = "holdqty:" + sku.getId() + ":" + location.getId();
+        String cached = redis.get(cacheKey);
+        if (cached != null) {
+            return Integer.valueOf(cached);
+        }
         InventoryEntity row = inventoryMapper.getBySkuAndLocation(sku.getId(), location.getId()); // 未命中才查 inventory
         int quantity = row == null ? 0 : row.getQuantity(); // 这个格子没有这种货就是 0
-        // TODO 缓存：把 quantity 用 SET 写进 holdqty:货品主键:库位主键，值用字符串。对照 InventoryCache.put。
+        redis.set(cacheKey, Integer.toString(quantity)); // 回填缓存，下一次直接命中
         return quantity;
     }
 
     // POST /holds。idempotencyKey 来自请求头 Idempotency-Key，可以不带。
     public Hold create(String idempotencyKey, String skuCode, String locationCode, int quantity) {
-        // TODO 防重：idempotencyKey 不是空白时才做。
-        // 键是 idem:hold:请求号。先 setIfAbsent(键, "", 一天的毫秒数)。
-        // 返回 false：这个请求处理过了。GET 这个键，值是 HOLD-数字，用 holdMapper.getByHoldNo 查出那一单返回，不要再扣库存。
-        // 返回 true：继续往下。扣成功后把这个键 set 成预约单号。扣失败回滚时 delete 这个键。
-        // 对照 OutboundService.addLine 第 68-76 行，和同文件里的 forgetKeyOnRollback。
+        // 防重：同一个 Idempotency-Key 只处理一次。第一次先占一个空值，提交后写成单号。
+        String idemKey = null;
+        if (idempotencyKey != null && !idempotencyKey.isBlank()) {
+            idemKey = "idem:hold:" + idempotencyKey;
+            if (!redis.setIfAbsent(idemKey, "", IDEM_TTL_MS)) {
+                String holdNo = redis.get(idemKey);
+                HoldEntity old = holdNo == null ? null : holdMapper.getByHoldNo(holdNo);
+                if (old == null) {
+                    throw new BusinessException("HOLD_IN_PROGRESS", "上一次预约还没完成，请重试");
+                }
+                // 第二次把第一次那张单原样返回，不再扣库存
+                return toHold(old, skuMapper.getById(old.getSkuId()).getCode(),
+                        locationMapper.getById(old.getLocationId()).getCode());
+            }
+        }
+
         SkuEntity sku = requireSku(skuCode);
         WarehouseLocationEntity location = requireLocation(locationCode);
-        // TODO 锁：扣库存之前拿锁。键是 lock:hold:货品主键:库位主键。对照 StockLock.acquire。
-        // 值用一个这次专有的标记，放开时要原样带回去。别人拿着就等。
+        // 锁：在事务外面拿。别人拿着就等，拿不到抛 STOCK_LOCKED，同时放开防重键让请求能重试。
+        String lockKey = "lock:hold:" + sku.getId() + ":" + location.getId();
+        String owner;
         try {
-            return transactionTemplate.execute(status -> deduct(sku, location, quantity)); // 这个事务里读数量、改数量、插入预约
+            owner = stockLock.acquire(lockKey, "hold"); // 值形如 hold:uuid，日志里能看出是哪一次加的
+        } catch (RuntimeException e) {
+            if (idemKey != null) {
+                redis.delete(idemKey);
+            }
+            throw e;
+        }
+        final String keyForDeduct = idemKey;
+        try {
+            return transactionTemplate.execute(status -> deduct(sku, location, quantity, keyForDeduct)); // 这个事务里读数量、改数量、插入预约
         } finally {
-            // TODO 锁：事务结束了（提交或回滚）再放锁。对照 StockLock.release。只有自己写进去的标记才删。
+            stockLock.release(lockKey, owner); // 事务结束了（提交或回滚）再放，只删自己的标记
         }
     }
 
@@ -77,7 +107,7 @@ public class HoldService {
     }
 
     // 读到数量，够就减掉，并插入一行预约。调用前已经在事务里。
-    private Hold deduct(SkuEntity sku, WarehouseLocationEntity location, int quantity) {
+    private Hold deduct(SkuEntity sku, WarehouseLocationEntity location, int quantity, String idemKey) {
         InventoryEntity inventory = inventoryMapper.getBySkuAndLocation(sku.getId(), location.getId()); // 这一格的库存行
         int current = inventory == null ? 0 : inventory.getQuantity(); // 没有这一行就是 0
         pause(); // 停在读完、还没写之前
@@ -95,8 +125,24 @@ public class HoldService {
         String holdNo = "HOLD-" + entity.getId(); // 单号用主键
         holdMapper.updateHoldNo(entity.getId(), holdNo); // 把 PENDING 改成 HOLD-主键
         entity.setHoldNo(holdNo);
-        // TODO 缓存：登记到事务提交之后再 DEL holdqty:货品主键:库位主键。
-        // 对照 InventoryCache.evictAfterCommit。提交前就删的话，别人会把还没提交的旧数再写进缓存。
+        // 缓存：登记到事务提交之后再 DEL。提交前就删的话，别人会把还没提交的旧数再写进缓存。
+        String cacheKey = "holdqty:" + sku.getId() + ":" + location.getId();
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() { // 回滚时不执行，缓存里本来就是对的
+                redis.delete(cacheKey);
+                if (idemKey != null) {
+                    redis.set(idemKey, holdNo); // 成功后防重键的值变成这张单的单号
+                }
+            }
+
+            @Override
+            public void afterCompletion(int status) { // 提交、回滚都会调用
+                if (status != STATUS_COMMITTED && idemKey != null) {
+                    redis.delete(idemKey); // 没提交成功，让重发能再试
+                }
+            }
+        });
         log.info("预留 {} 个，库存从 {} 改成 {}，单号 {}", quantity, current, next, holdNo);
         return toHold(entity, sku.getCode(), location.getCode());
     }
